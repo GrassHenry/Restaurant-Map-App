@@ -65,6 +65,51 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true });
 });
 
+app.get('/api/geocode', async (req, res) => {
+  const apiKey = process.env.GOOGLE_PLACES_API_KEY;
+  if (!apiKey) {
+    return res.status(503).json({ error: 'GOOGLE_PLACES_API_KEY not configured' });
+  }
+
+  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  if (!q) {
+    return res.status(400).json({ error: 'Query parameter q is required' });
+  }
+
+  try {
+    const url = new URL('https://maps.googleapis.com/maps/api/geocode/json');
+    url.searchParams.set('address', q);
+    url.searchParams.set('region', 'hk');
+    url.searchParams.set('key', apiKey);
+
+    const response = await fetch(url);
+    if (!response.ok) {
+      return res.status(response.status).json({ error: 'Google Geocoding API request failed' });
+    }
+
+    const data = await response.json();
+    if (data.status === 'ZERO_RESULTS' || !Array.isArray(data.results) || data.results.length === 0) {
+      return res.status(404).json({ error: 'Location not found' });
+    }
+
+    if (data.status !== 'OK') {
+      const msg = data.error_message
+        ? String(data.error_message).replaceAll(apiKey, '[REDACTED]')
+        : 'Google Geocoding API request failed';
+      return res.status(502).json({ error: msg });
+    }
+
+    const first = data.results[0];
+    return res.json({
+      lat: first.geometry.location.lat,
+      lng: first.geometry.location.lng,
+      formattedAddress: first.formatted_address,
+    });
+  } catch {
+    return res.status(502).json({ error: 'Failed to reach Google Geocoding API' });
+  }
+});
+
 app.get('/api/restaurants/nearby', async (req, res) => {
   const apiKey = process.env.GOOGLE_PLACES_API_KEY;
   if (!apiKey) {
