@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import L from 'leaflet';
 import { MapContainer, Marker, Popup, TileLayer, useMap } from 'react-leaflet';
 import markerIcon2x from 'leaflet/dist/images/marker-icon-2x.png';
@@ -29,11 +29,46 @@ function MapViewUpdater({ center, zoom }) {
 
 export default function App() {
   const [inputValue, setInputValue] = useState('');
-  const [mapCenter, setMapCenter] = useState(null);
+  const [searchCenter, setSearchCenter] = useState(null);
+  const [radius, setRadius] = useState(DEFAULT_RADIUS);
   const [restaurants, setRestaurants] = useState([]);
+  const [selectedRestaurant, setSelectedRestaurant] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [hasSearched, setHasSearched] = useState(false);
+
+  const sortedRestaurants = useMemo(() => {
+    return [...restaurants].sort((a, b) => (b.rating ?? -1) - (a.rating ?? -1));
+  }, [restaurants]);
+
+  const fetchNearby = async (lat, lng, targetRadius) => {
+    setLoading(true);
+    setError('');
+    setHasSearched(false);
+
+    try {
+      const nearbyRes = await fetch(
+        `/api/restaurants/nearby?lat=${lat}&lng=${lng}&radius=${targetRadius}`
+      );
+      const nearbyData = await nearbyRes.json();
+      if (!nearbyRes.ok) {
+        throw new Error(nearbyData.error || 'Failed to fetch nearby restaurants');
+      }
+
+      const list = Array.isArray(nearbyData) ? nearbyData : [];
+      setRestaurants(list);
+      setSelectedRestaurant((prev) =>
+        prev ? list.find((r) => r.id === prev.id) ?? null : null
+      );
+      setHasSearched(true);
+    } catch (err) {
+      setRestaurants([]);
+      setSelectedRestaurant(null);
+      setError(err.message || 'Something went wrong');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -43,6 +78,7 @@ export default function App() {
     setLoading(true);
     setError('');
     setHasSearched(false);
+    setSelectedRestaurant(null);
 
     try {
       const geoRes = await fetch(`/api/geocode?q=${encodeURIComponent(trimmed)}`);
@@ -51,25 +87,23 @@ export default function App() {
         throw new Error(geoData.error || 'Failed to geocode location');
       }
 
-      setMapCenter([geoData.lat, geoData.lng]);
-
-      const nearbyRes = await fetch(
-        `/api/restaurants/nearby?lat=${geoData.lat}&lng=${geoData.lng}&radius=${DEFAULT_RADIUS}`
-      );
-      const nearbyData = await nearbyRes.json();
-      if (!nearbyRes.ok) {
-        throw new Error(nearbyData.error || 'Failed to fetch nearby restaurants');
-      }
-
-      setRestaurants(Array.isArray(nearbyData) ? nearbyData : []);
-      setHasSearched(true);
+      const nextCenter = [geoData.lat, geoData.lng];
+      setSearchCenter(nextCenter);
+      await fetchNearby(geoData.lat, geoData.lng, radius);
     } catch (err) {
       setRestaurants([]);
       setError(err.message || 'Something went wrong');
-    } finally {
       setLoading(false);
     }
   };
+
+  const handleRadiusCommit = () => {
+    if (searchCenter) {
+      fetchNearby(searchCenter[0], searchCenter[1], radius);
+    }
+  };
+
+  const showPanel = hasSearched || loading || Boolean(selectedRestaurant);
 
   return (
     <div className="app">
@@ -87,6 +121,25 @@ export default function App() {
             {loading ? 'Searching...' : 'Search'}
           </button>
         </form>
+
+        <div className="radius-control">
+          <label htmlFor="radius-slider">
+            Radius: <strong>{radius} m</strong>
+          </label>
+          <input
+            id="radius-slider"
+            type="range"
+            min={500}
+            max={3000}
+            step={100}
+            value={radius}
+            onChange={(e) => setRadius(Number(e.target.value))}
+            onMouseUp={handleRadiusCommit}
+            onTouchEnd={handleRadiusCommit}
+            onKeyUp={handleRadiusCommit}
+            disabled={loading}
+          />
+        </div>
 
         {error && (
           <div className="status-banner status-error" role="alert">
@@ -106,12 +159,18 @@ export default function App() {
           attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
         />
-        <MapViewUpdater center={mapCenter} zoom={SEARCH_ZOOM} />
+        <MapViewUpdater center={searchCenter} zoom={SEARCH_ZOOM} />
 
-        {restaurants
+        {sortedRestaurants
           .filter((r) => typeof r.lat === 'number' && typeof r.lng === 'number')
           .map((restaurant) => (
-            <Marker key={restaurant.id} position={[restaurant.lat, restaurant.lng]}>
+            <Marker
+              key={restaurant.id}
+              position={[restaurant.lat, restaurant.lng]}
+              eventHandlers={{
+                click: () => setSelectedRestaurant(restaurant),
+              }}
+            >
               <Popup>
                 <div className="popup-content">
                   <strong>{restaurant.name}</strong>
@@ -125,6 +184,97 @@ export default function App() {
             </Marker>
           ))}
       </MapContainer>
+
+      {showPanel && (
+        <aside className="side-panel" aria-label="Nearby restaurants">
+          {selectedRestaurant ? (
+            <div className="detail-view">
+              <button
+                type="button"
+                className="back-button"
+                onClick={() => setSelectedRestaurant(null)}
+              >
+                ← Back to list
+              </button>
+              <h2>{selectedRestaurant.name}</h2>
+              {selectedRestaurant.vicinity && (
+                <p className="detail-vicinity">{selectedRestaurant.vicinity}</p>
+              )}
+              <div className="detail-meta">
+                {selectedRestaurant.rating !== null && (
+                  <span>Rating: {selectedRestaurant.rating} ★</span>
+                )}
+                {selectedRestaurant.priceLevel && (
+                  <span>Price: {selectedRestaurant.priceLevel}</span>
+                )}
+              </div>
+              {selectedRestaurant.cuisineTypes?.length > 0 && (
+                <p className="detail-cuisine">
+                  <strong>Cuisine:</strong> {selectedRestaurant.cuisineTypes.join(', ')}
+                </p>
+              )}
+              {selectedRestaurant.openingHours && (
+                <div className="detail-hours">
+                  <p className={selectedRestaurant.openingHours.openNow ? 'open-now' : 'closed-now'}>
+                    {selectedRestaurant.openingHours.openNow ? 'Open now' : 'Closed now'}
+                  </p>
+                  {selectedRestaurant.openingHours.weekdayDescriptions?.length > 0 && (
+                    <ul>
+                      {selectedRestaurant.openingHours.weekdayDescriptions.map((line) => (
+                        <li key={line}>{line}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+              {selectedRestaurant.id && (
+                <a
+                  className="maps-link"
+                  href={`https://www.google.com/maps/place/?q=place_id:${encodeURIComponent(selectedRestaurant.id)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Open in Google Maps
+                </a>
+              )}
+            </div>
+          ) : (
+            <div className="list-view">
+              <h2>Nearby Restaurants ({sortedRestaurants.length})</h2>
+              {loading ? (
+                <p className="panel-message">Loading restaurants...</p>
+              ) : sortedRestaurants.length === 0 ? (
+                <p className="panel-message">No restaurants found nearby</p>
+              ) : (
+                <ul className="restaurant-list">
+                  {sortedRestaurants.map((restaurant) => (
+                    <li key={restaurant.id}>
+                      <button
+                        type="button"
+                        className="restaurant-item"
+                        onClick={() => setSelectedRestaurant(restaurant)}
+                      >
+                        <div className="item-header">
+                          <strong>{restaurant.name}</strong>
+                          {restaurant.rating !== null && (
+                            <span className="item-rating">{restaurant.rating} ★</span>
+                          )}
+                        </div>
+                        <div className="item-meta">
+                          {restaurant.priceLevel && <span>{restaurant.priceLevel}</span>}
+                          {restaurant.cuisineTypes?.length > 0 && (
+                            <span>{restaurant.cuisineTypes.join(', ')}</span>
+                          )}
+                        </div>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </aside>
+      )}
     </div>
   );
 }
