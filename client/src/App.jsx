@@ -38,7 +38,11 @@ export default function App() {
   const [hasSearched, setHasSearched] = useState(false);
 
   const sortedRestaurants = useMemo(() => {
-    return [...restaurants].sort((a, b) => (b.rating ?? -1) - (a.rating ?? -1));
+    return [...restaurants].sort((a, b) => {
+      const ratingDiff = (b.rating ?? -1) - (a.rating ?? -1);
+      if (ratingDiff !== 0) return ratingDiff;
+      return (a.name || '').localeCompare(b.name || '');
+    });
   }, [restaurants]);
 
   const fetchNearby = async (lat, lng, targetRadius) => {
@@ -156,7 +160,7 @@ export default function App() {
 
       <MapContainer center={HK_CENTER} zoom={DEFAULT_ZOOM} className="map-container">
         <TileLayer
-          attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+          attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, ODbL'
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
         />
         <MapViewUpdater center={searchCenter} zoom={SEARCH_ZOOM} />
@@ -200,14 +204,16 @@ export default function App() {
               {selectedRestaurant.vicinity && (
                 <p className="detail-vicinity">{selectedRestaurant.vicinity}</p>
               )}
-              <div className="detail-meta">
-                {selectedRestaurant.rating !== null && (
-                  <span>Rating: {selectedRestaurant.rating} ★</span>
-                )}
-                {selectedRestaurant.priceLevel && (
-                  <span>Price: {selectedRestaurant.priceLevel}</span>
-                )}
-              </div>
+              {(selectedRestaurant.rating !== null || selectedRestaurant.priceLevel) && (
+                <div className="detail-meta">
+                  {selectedRestaurant.rating !== null && (
+                    <span>Rating: {selectedRestaurant.rating} ★</span>
+                  )}
+                  {selectedRestaurant.priceLevel && (
+                    <span>Price: {selectedRestaurant.priceLevel}</span>
+                  )}
+                </div>
+              )}
               {selectedRestaurant.cuisineTypes?.length > 0 && (
                 <p className="detail-cuisine">
                   <strong>Cuisine:</strong> {selectedRestaurant.cuisineTypes.join(', ')}
@@ -215,28 +221,41 @@ export default function App() {
               )}
               {selectedRestaurant.openingHours && (
                 <div className="detail-hours">
-                  <p className={selectedRestaurant.openingHours.openNow ? 'open-now' : 'closed-now'}>
-                    {selectedRestaurant.openingHours.openNow ? 'Open now' : 'Closed now'}
-                  </p>
-                  {selectedRestaurant.openingHours.weekdayDescriptions?.length > 0 && (
-                    <ul>
-                      {selectedRestaurant.openingHours.weekdayDescriptions.map((line) => (
-                        <li key={line}>{line}</li>
-                      ))}
-                    </ul>
+                  {typeof selectedRestaurant.openingHours === 'string' ? (
+                    <p>
+                      <strong>Hours:</strong> {selectedRestaurant.openingHours}
+                    </p>
+                  ) : (
+                    <>
+                      <p
+                        className={
+                          selectedRestaurant.openingHours.openNow ? 'open-now' : 'closed-now'
+                        }
+                      >
+                        {selectedRestaurant.openingHours.openNow ? 'Open now' : 'Closed now'}
+                      </p>
+                      {selectedRestaurant.openingHours.weekdayDescriptions?.length > 0 && (
+                        <ul>
+                          {selectedRestaurant.openingHours.weekdayDescriptions.map((line) => (
+                            <li key={line}>{line}</li>
+                          ))}
+                        </ul>
+                      )}
+                    </>
                   )}
                 </div>
               )}
-              {selectedRestaurant.id && (
-                <a
-                  className="maps-link"
-                  href={`https://www.google.com/maps/place/?q=place_id:${encodeURIComponent(selectedRestaurant.id)}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  Open in Google Maps
-                </a>
-              )}
+              {typeof selectedRestaurant.lat === 'number' &&
+                typeof selectedRestaurant.lng === 'number' && (
+                  <a
+                    className="maps-link"
+                    href={`https://www.openstreetmap.org/?mlat=${selectedRestaurant.lat}&mlon=${selectedRestaurant.lng}#map=18/${selectedRestaurant.lat}/${selectedRestaurant.lng}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Open in OpenStreetMap
+                  </a>
+                )}
             </div>
           ) : (
             <div className="list-view">

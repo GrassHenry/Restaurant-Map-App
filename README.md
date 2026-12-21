@@ -1,6 +1,6 @@
 # Hong Kong Food Map
 
-A local web app for discovering nearby restaurants in Hong Kong. Enter a Hong Kong location to view nearby restaurants on an interactive Leaflet/OpenStreetMap map, browse them sorted by rating, inspect details and opening hours, and adjust the search radius.
+A local web app for discovering nearby restaurants in Hong Kong using free OpenStreetMap data (**Overpass API** + **Nominatim**). No API key is required.
 
 ## Architecture
 
@@ -8,7 +8,7 @@ A local web app for discovering nearby restaurants in Hong Kong. Enter a Hong Ko
 
 ```text
 Food-Map/
-├── .env.example          # Environment variable template
+├── .env.example          # Optional environment variable template (PORT)
 ├── .gitignore            # Ignores node_modules, .env, dist, .DS_Store
 ├── package.json          # Root scripts (concurrently runs client + server)
 ├── client/               # React + Vite frontend
@@ -30,38 +30,30 @@ Food-Map/
 +-----------------------+                       +-------------------------+
                                                      |               |
                                                      v               v
-                                          Google Geocoding     Google Places
-                                          API (region=hk)      API (New)
-                                                               searchNearby
+                                                Nominatim       Overpass API
+                                                (Geocoding)     (Restaurants)
 ```
-
-`GOOGLE_PLACES_API_KEY` is read exclusively by the Express server and is never exposed to the browser bundle.
 
 ## Data Flow
 
 1. User enters a Hong Kong location (e.g. `Causeway Bay`) and submits the search form.
-2. Client calls `GET /api/geocode?q=<query>`. Express proxies Google Geocoding API (`region=hk`) and returns `{ lat, lng, formattedAddress }`.
+2. Client calls `GET /api/geocode?q=<query>`. Express queries **Nominatim** (`format=json&limit=1&addressdetails=1`) with a `User-Agent` header and returns `{ lat, lng, formattedAddress }`.
 3. Map centers on the geocoded coordinates and client calls `GET /api/restaurants/nearby?lat=<lat>&lng=<lng>&radius=<radius>`.
-4. Express proxies Google Places API (New) `places:searchNearby` (`includedTypes: ["restaurant"]`, `maxResultCount: 20`, radius default `1500m`, max `3000m`), normalizes the response, and returns an array of `{ id, name, lat, lng, rating, priceLevel, cuisineTypes, openingHours, vicinity }`.
-5. Client renders Leaflet markers and a side panel (desktop right side / mobile bottom drawer) sorted by rating descending. Clicking a marker or list item opens the detail view with an "Open in Google Maps" link.
+4. Express queries **Overpass API** for `node` and `way` elements tagged `amenity=restaurant` within `radius` (default `1500m`, max `3000m`), normalizes them to `{ id, name, lat, lng, rating, priceLevel, cuisineTypes, openingHours, vicinity }`, and returns the array.
+5. Client renders Leaflet markers and a side panel (desktop right side / mobile bottom drawer) sorted by rating descending (falling back to name ascending when ratings are absent). Clicking a marker or list item opens the detail view.
 6. Adjusting the radius slider (`500–3000m`, step `100`) re-fetches `/api/restaurants/nearby` on release.
 
 ## Environment Setup
 
-Copy `.env.example` to `.env` in the **repository root** (`Food-Map/.env`):
+No API key is required. Optionally copy `.env.example` to `.env` in the repository root if you want to customize `PORT`:
 
 ```bash
 cp .env.example .env
 ```
 
-Set your key in `.env`:
-
 ```env
-GOOGLE_PLACES_API_KEY=your_api_key_here
 PORT=3001
 ```
-
-`server/index.js` loads `.env` from the repository root (`path.resolve(__dirname, '../.env')`). Ensure both **Places API (New)** and **Geocoding API** are enabled for the key in Google Cloud Console.
 
 ## Local Run Instructions
 
@@ -88,7 +80,15 @@ PORT=3001
 
 ## Known Limitations
 
-- **Google Places pricing / free tier:** API calls are billed by Google Cloud beyond the free tier/monthly credit. This app requests up to 20 results per nearby search and does not cache responses.
-- **No menu data:** Google Places API (New) `searchNearby` does not provide restaurant menus or dish-level pricing.
-- **Hong Kong coverage caveats:** Geocoding and place attributes (ratings, price levels, cuisine types, opening hours) depend on Google's data completeness in Hong Kong; some local eateries may be missing or have incomplete hours/price tags.
-- **No persistence:** Search history, favorites, and reviews are not saved; refreshing the page resets state.
+- **No ratings:** OpenStreetMap does not store user ratings, so `rating` is `null` and the list falls back to alphabetical sorting by name.
+- **No price levels:** OpenStreetMap does not standardize restaurant price tiers, so `priceLevel` is `null`.
+- **OSM coverage varies:** Completeness of restaurant names, cuisine tags, addresses, and opening hours depends on community contributions in Hong Kong.
+- **Public API rate limits:**
+  - Overpass API: ~10,000 requests/day fair-use guideline.
+  - Nominatim: max 1 request/second policy.
+  - Both services require a valid `User-Agent` header (`restaurant-map-app/1.0 (local-dev)` is sent by the Express proxy).
+- **No persistence:** Search history and favorites are not saved; refreshing the page resets state.
+
+## Attribution
+
+Data &copy; OpenStreetMap contributors, ODbL.

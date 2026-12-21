@@ -8,54 +8,40 @@ dotenv.config({ path: path.resolve(__dirname, '../.env') });
 
 const app = express();
 const PORT = process.env.PORT || 3001;
+const USER_AGENT = 'restaurant-map-app/1.0 (local-dev)';
 
-const PRICE_LEVEL_MAP = {
-  PRICE_LEVEL_FREE: '$',
-  PRICE_LEVEL_INEXPENSIVE: '$',
-  PRICE_LEVEL_MODERATE: '$$',
-  PRICE_LEVEL_EXPENSIVE: '$$$',
-  PRICE_LEVEL_VERY_EXPENSIVE: '$$$$',
-};
+function normalizeOverpassElement(element) {
+  const tags = element.tags || {};
+  const lat = element.type === 'node' ? element.lat : element.center?.lat ?? null;
+  const lng = element.type === 'node' ? element.lon : element.center?.lon ?? null;
 
-const GENERIC_TYPES = new Set([
-  'restaurant',
-  'food',
-  'point_of_interest',
-  'establishment',
-  'store',
-  'meal_takeaway',
-  'meal_delivery',
-]);
+  const cuisineTypes = tags.cuisine
+    ? tags.cuisine
+        .split(';')
+        .map((c) => c.trim())
+        .filter(Boolean)
+        .map((c) =>
+          c
+            .split('_')
+            .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+            .join(' ')
+        )
+    : [];
 
-function formatCuisineLabel(type) {
-  return type
-    .replace(/_restaurant$/, '')
-    .split('_')
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-    .join(' ');
-}
-
-function normalizePlace(place) {
-  const cuisineTypes = (place.types || [])
-    .filter((t) => !GENERIC_TYPES.has(t))
-    .map(formatCuisineLabel)
-    .filter(Boolean);
+  const vicinityParts = [tags['addr:housenumber'], tags['addr:street'], tags['addr:city']].filter(
+    Boolean
+  );
 
   return {
-    id: place.id ?? null,
-    name: place.displayName?.text ?? 'Unknown Restaurant',
-    lat: place.location?.latitude ?? null,
-    lng: place.location?.longitude ?? null,
-    rating: typeof place.rating === 'number' ? place.rating : null,
-    priceLevel: PRICE_LEVEL_MAP[place.priceLevel] ?? null,
+    id: `${element.type}_${element.id}`,
+    name: tags.name || 'Unnamed Restaurant',
+    lat: typeof lat === 'number' ? lat : null,
+    lng: typeof lng === 'number' ? lng : null,
+    rating: null,
+    priceLevel: null,
     cuisineTypes,
-    openingHours: place.regularOpeningHours
-      ? {
-          openNow: Boolean(place.regularOpeningHours.openNow),
-          weekdayDescriptions: place.regularOpeningHours.weekdayDescriptions ?? [],
-        }
-      : null,
-    vicinity: place.shortFormattedAddress ?? null,
+    openingHours: tags.opening_hours || null,
+    vicinity: vicinityParts.length > 0 ? vicinityParts.join(' ') : null,
   };
 }
 
@@ -66,56 +52,51 @@ app.get('/api/health', (_req, res) => {
 });
 
 app.get('/api/geocode', async (req, res) => {
-  const apiKey = process.env.GOOGLE_PLACES_API_KEY;
-  if (!apiKey) {
-    return res.status(503).json({ error: 'GOOGLE_PLACES_API_KEY not configured' });
-  }
-
   const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
   if (!q) {
     return res.status(400).json({ error: 'Query parameter q is required' });
   }
 
   try {
-    const url = new URL('https://maps.googleapis.com/maps/api/geocode/json');
-    url.searchParams.set('address', q);
-    url.searchParams.set('region', 'hk');
-    url.searchParams.set('key', apiKey);
+    const url = new URL('https://nominatim.openstreetmap.org/search');
+    url.searchParams.set('q', q);
+    url.searchParams.set('format', 'json');
+    url.searchParams.set('limit', '1');
+    url.searchParams.set('addressdetails', '1');
 
-    const response = await fetch(url);
+    const response = await fetch(url, {
+      headers: {
+        'User-Agent': USER_AGENT,
+      },
+    });
+
     if (!response.ok) {
-      return res.status(response.status).json({ error: 'Google Geocoding API request failed' });
+      return res.status(response.status).json({ error: 'Nominatim geocoding request failed' });
     }
 
     const data = await response.json();
-    if (data.status === 'ZERO_RESULTS' || !Array.isArray(data.results) || data.results.length === 0) {
+    if (!Array.isArray(data) || data.length === 0) {
       return res.status(404).json({ error: 'Location not found' });
     }
 
-    if (data.status !== 'OK') {
-      const msg = data.error_message
-        ? String(data.error_message).replaceAll(apiKey, '[REDACTED]')
-        : 'Google Geocoding API request failed';
-      return res.status(502).json({ error: msg });
+    const first = data[0];
+    const lat = Number(first.lat);
+    const lng = Number(first.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      return res.status(502).json({ error: 'Invalid coordinates returned by Nominatim' });
     }
 
-    const first = data.results[0];
     return res.json({
-      lat: first.geometry.location.lat,
-      lng: first.geometry.location.lng,
-      formattedAddress: first.formatted_address,
+      lat,
+      lng,
+      formattedAddress: first.display_name || q,
     });
   } catch {
-    return res.status(502).json({ error: 'Failed to reach Google Geocoding API' });
+    return res.status(502).json({ error: 'Failed to reach Nominatim geocoding service' });
   }
 });
 
 app.get('/api/restaurants/nearby', async (req, res) => {
-  const apiKey = process.env.GOOGLE_PLACES_API_KEY;
-  if (!apiKey) {
-    return res.status(503).json({ error: 'GOOGLE_PLACES_API_KEY not configured' });
-  }
-
   const lat = Number(req.query.lat);
   const lng = Number(req.query.lng);
   if (
@@ -130,49 +111,32 @@ app.get('/api/restaurants/nearby', async (req, res) => {
   }
 
   const parsedRadius = Number(req.query.radius);
-  const radius = Number.isFinite(parsedRadius) && parsedRadius > 0
-    ? Math.min(parsedRadius, 3000)
-    : 1500;
+  const radius =
+    Number.isFinite(parsedRadius) && parsedRadius > 0 ? Math.min(parsedRadius, 3000) : 1500;
+
+  const query = `[out:json][timeout:25];(node["amenity"="restaurant"](around:${radius},${lat},${lng});way["amenity"="restaurant"](around:${radius},${lat},${lng}););out center tags;`;
 
   try {
-    const response = await fetch('https://places.googleapis.com/v1/places:searchNearby', {
+    const response = await fetch('https://overpass-api.de/api/interpreter', {
       method: 'POST',
       headers: {
-        'Content-Type': 'application/json',
-        'X-Goog-Api-Key': apiKey,
-        'X-Goog-FieldMask':
-          'places.id,places.displayName,places.location,places.rating,places.priceLevel,places.types,places.regularOpeningHours,places.shortFormattedAddress',
+        'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+        'User-Agent': USER_AGENT,
       },
-      body: JSON.stringify({
-        includedTypes: ['restaurant'],
-        maxResultCount: 20,
-        locationRestriction: {
-          circle: {
-            center: { latitude: lat, longitude: lng },
-            radius,
-          },
-        },
-      }),
+      body: new URLSearchParams({ data: query }),
     });
 
     if (!response.ok) {
-      let message = 'Google Places API request failed';
-      try {
-        const errBody = await response.json();
-        if (errBody?.error?.message) {
-          message = String(errBody.error.message).replaceAll(apiKey, '[REDACTED]');
-        }
-      } catch {
-        // ignore JSON parse failure
-      }
-      return res.status(response.status).json({ error: message });
+      return res.status(response.status).json({ error: 'Overpass API request failed' });
     }
 
     const data = await response.json();
-    const restaurants = Array.isArray(data.places) ? data.places.map(normalizePlace) : [];
+    const restaurants = Array.isArray(data.elements)
+      ? data.elements.map(normalizeOverpassElement)
+      : [];
     return res.json(restaurants);
   } catch {
-    return res.status(502).json({ error: 'Failed to reach Google Places API' });
+    return res.status(502).json({ error: 'Failed to reach Overpass API' });
   }
 });
 
