@@ -37,10 +37,10 @@ Food-Map/
 ## Data Flow
 
 1. User enters a Hong Kong location (e.g. `Causeway Bay`) and submits the search form.
-2. Client calls `GET /api/geocode?q=<query>`. Express queries **Nominatim** (`format=json&limit=1&addressdetails=1`) with a `User-Agent` header and returns `{ lat, lng, formattedAddress }`.
+2. Client calls `GET /api/geocode?q=<query>`. Express checks its in-memory cache (10-minute TTL), then queries **Nominatim** (`format=json&limit=1&addressdetails=1`) with a `User-Agent` header and returns `{ lat, lng, formattedAddress }`.
 3. Map centers on the geocoded coordinates and client calls `GET /api/restaurants/nearby?lat=<lat>&lng=<lng>&radius=<radius>`.
-4. Express queries **Overpass API** for `node` and `way` elements tagged `amenity=restaurant` within `radius` (default `1500m`, max `3000m`), normalizes them to `{ id, name, lat, lng, rating, priceLevel, cuisineTypes, openingHours, vicinity }`, and returns the array.
-5. Client renders Leaflet markers and a side panel (desktop right side / mobile bottom drawer) sorted by rating descending (falling back to name ascending when ratings are absent). Clicking a marker or list item opens the detail view.
+4. Express checks its in-memory cache (10-minute TTL, keyed by lat/lng rounded to 4 decimals + radius), then queries **Overpass API** using sequential mirror fallback (`overpass.kumi.systems`, `overpass-api.de`, `maps.mail.ru`, 12s timeout each) for `nwr` elements tagged `amenity` in `restaurant|fast_food|cafe|food_court` within `radius` (default `1500m`, max `3000m`). Unnamed POIs are filtered out, fields are enriched (`nameLocal`, `address`, `phone`, `website`, `amenityType`, `distanceMeters`), and the array is returned.
+5. Client renders Leaflet markers and a side panel (desktop right side / mobile bottom drawer) sorted by distance ascending. Clicking a marker or list item opens the detail view with **OpenRice search** and **Google Maps** links.
 6. Adjusting the radius slider (`500–3000m`, step `100`) re-fetches `/api/restaurants/nearby` on release.
 
 ## Environment Setup
@@ -80,13 +80,13 @@ PORT=3001
 
 ## Known Limitations
 
-- **No ratings:** OpenStreetMap does not store user ratings, so `rating` is `null` and the list falls back to alphabetical sorting by name.
-- **No price levels:** OpenStreetMap does not standardize restaurant price tiers, so `priceLevel` is `null`.
-- **OSM coverage varies:** Completeness of restaurant names, cuisine tags, addresses, and opening hours depends on community contributions in Hong Kong.
-- **Public API rate limits:**
-  - Overpass API: ~10,000 requests/day fair-use guideline.
+- **No ratings, price levels, or menus:** OpenStreetMap does not standardize user ratings, price tiers, or menu data, so `rating` and `priceLevel` are `null`. Each detail view provides **OpenRice search** and **Google Maps** links for enrichment.
+- **Sparse coverage in HK malls:** Community-mapped OSM POIs can be sparse inside multi-level Hong Kong shopping malls and office towers compared to street-level venues.
+- **Public API rate limits & latency:**
+  - Overpass API: ~10,000 requests/day fair-use guideline; public mirrors may take 5–15 seconds. The backend tries three mirrors sequentially with a 12s timeout each (`overpass.kumi.systems`, `overpass-api.de`, `maps.mail.ru`).
   - Nominatim: max 1 request/second policy.
   - Both services require a valid `User-Agent` header (`restaurant-map-app/1.0 (local-dev)` is sent by the Express proxy).
+- **In-memory cache only:** Responses are cached in memory for 10 minutes (`TTL = 10 min`) and cleared on server restart.
 - **No persistence:** Search history and favorites are not saved; refreshing the page resets state.
 
 ## Attribution

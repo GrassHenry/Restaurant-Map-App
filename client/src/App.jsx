@@ -27,6 +27,12 @@ function MapViewUpdater({ center, zoom }) {
   return null;
 }
 
+function formatDistance(meters) {
+  if (typeof meters !== 'number' || !Number.isFinite(meters)) return null;
+  if (meters >= 1000) return `${(meters / 1000).toFixed(1)} km`;
+  return `${meters} m`;
+}
+
 export default function App() {
   const [inputValue, setInputValue] = useState('');
   const [searchCenter, setSearchCenter] = useState(null);
@@ -38,11 +44,9 @@ export default function App() {
   const [hasSearched, setHasSearched] = useState(false);
 
   const sortedRestaurants = useMemo(() => {
-    return [...restaurants].sort((a, b) => {
-      const ratingDiff = (b.rating ?? -1) - (a.rating ?? -1);
-      if (ratingDiff !== 0) return ratingDiff;
-      return (a.name || '').localeCompare(b.name || '');
-    });
+    return [...restaurants].sort(
+      (a, b) => (a.distanceMeters ?? Infinity) - (b.distanceMeters ?? Infinity)
+    );
   }, [restaurants]);
 
   const fetchNearby = async (lat, lng, targetRadius) => {
@@ -122,7 +126,7 @@ export default function App() {
             disabled={loading}
           />
           <button type="submit" disabled={loading}>
-            {loading ? 'Searching...' : 'Search'}
+            {loading ? 'Searching…' : 'Search'}
           </button>
         </form>
 
@@ -144,6 +148,12 @@ export default function App() {
             disabled={loading}
           />
         </div>
+
+        {loading && (
+          <div className="status-banner status-empty" role="status">
+            Searching (may take 5–15s on public OSM servers)…
+          </div>
+        )}
 
         {error && (
           <div className="status-banner status-error" role="alert">
@@ -178,11 +188,16 @@ export default function App() {
               <Popup>
                 <div className="popup-content">
                   <strong>{restaurant.name}</strong>
-                  {restaurant.rating !== null && <div>Rating: {restaurant.rating} ★</div>}
-                  {restaurant.priceLevel && <div>Price: {restaurant.priceLevel}</div>}
+                  {restaurant.nameLocal && (
+                    <div className="name-local">{restaurant.nameLocal}</div>
+                  )}
+                  {formatDistance(restaurant.distanceMeters) && (
+                    <div>Distance: {formatDistance(restaurant.distanceMeters)}</div>
+                  )}
                   {restaurant.cuisineTypes?.length > 0 && (
                     <div>Cuisine: {restaurant.cuisineTypes.join(', ')}</div>
                   )}
+                  {restaurant.address && <div>{restaurant.address}</div>}
                 </div>
               </Popup>
             </Marker>
@@ -200,19 +215,19 @@ export default function App() {
               >
                 ← Back to list
               </button>
-              <h2>{selectedRestaurant.name}</h2>
-              {selectedRestaurant.vicinity && (
-                <p className="detail-vicinity">{selectedRestaurant.vicinity}</p>
+              <div>
+                <h2>{selectedRestaurant.name}</h2>
+                {selectedRestaurant.nameLocal && (
+                  <p className="name-local">{selectedRestaurant.nameLocal}</p>
+                )}
+              </div>
+              {selectedRestaurant.address && (
+                <p className="detail-vicinity">{selectedRestaurant.address}</p>
               )}
-              {(selectedRestaurant.rating !== null || selectedRestaurant.priceLevel) && (
-                <div className="detail-meta">
-                  {selectedRestaurant.rating !== null && (
-                    <span>Rating: {selectedRestaurant.rating} ★</span>
-                  )}
-                  {selectedRestaurant.priceLevel && (
-                    <span>Price: {selectedRestaurant.priceLevel}</span>
-                  )}
-                </div>
+              {formatDistance(selectedRestaurant.distanceMeters) && (
+                <p className="detail-meta">
+                  <span>Distance: {formatDistance(selectedRestaurant.distanceMeters)}</span>
+                </p>
               )}
               {selectedRestaurant.cuisineTypes?.length > 0 && (
                 <p className="detail-cuisine">
@@ -221,47 +236,53 @@ export default function App() {
               )}
               {selectedRestaurant.openingHours && (
                 <div className="detail-hours">
-                  {typeof selectedRestaurant.openingHours === 'string' ? (
-                    <p>
-                      <strong>Hours:</strong> {selectedRestaurant.openingHours}
-                    </p>
-                  ) : (
-                    <>
-                      <p
-                        className={
-                          selectedRestaurant.openingHours.openNow ? 'open-now' : 'closed-now'
-                        }
-                      >
-                        {selectedRestaurant.openingHours.openNow ? 'Open now' : 'Closed now'}
-                      </p>
-                      {selectedRestaurant.openingHours.weekdayDescriptions?.length > 0 && (
-                        <ul>
-                          {selectedRestaurant.openingHours.weekdayDescriptions.map((line) => (
-                            <li key={line}>{line}</li>
-                          ))}
-                        </ul>
-                      )}
-                    </>
-                  )}
+                  <p>
+                    <strong>Hours:</strong> {selectedRestaurant.openingHours}
+                  </p>
                 </div>
               )}
-              {typeof selectedRestaurant.lat === 'number' &&
-                typeof selectedRestaurant.lng === 'number' && (
+              {selectedRestaurant.phone && (
+                <p className="detail-contact">
+                  <strong>Phone:</strong>{' '}
+                  <a href={`tel:${selectedRestaurant.phone}`}>{selectedRestaurant.phone}</a>
+                </p>
+              )}
+              {selectedRestaurant.website && (
+                <p className="detail-contact">
+                  <strong>Website:</strong>{' '}
                   <a
-                    className="maps-link"
-                    href={`https://www.openstreetmap.org/?mlat=${selectedRestaurant.lat}&mlon=${selectedRestaurant.lng}#map=18/${selectedRestaurant.lat}/${selectedRestaurant.lng}`}
+                    href={selectedRestaurant.website}
                     target="_blank"
                     rel="noopener noreferrer"
                   >
-                    Open in OpenStreetMap
+                    {selectedRestaurant.website}
                   </a>
-                )}
+                </p>
+              )}
+              <div className="external-links">
+                <a
+                  className="maps-link"
+                  href={`https://www.openrice.com/zh/hongkong/r-search?what=${encodeURIComponent(selectedRestaurant.name)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  OpenRice search
+                </a>
+                <a
+                  className="maps-link secondary-link"
+                  href={`https://www.google.com/maps/search/?api=1&query=${selectedRestaurant.lat},${selectedRestaurant.lng}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Google Maps
+                </a>
+              </div>
             </div>
           ) : (
             <div className="list-view">
-              <h2>Nearby Restaurants ({sortedRestaurants.length})</h2>
+              <h2>Nearby Places ({sortedRestaurants.length})</h2>
               {loading ? (
-                <p className="panel-message">Loading restaurants...</p>
+                <p className="panel-message">Searching (may take 5–15s on public OSM servers)…</p>
               ) : sortedRestaurants.length === 0 ? (
                 <p className="panel-message">No restaurants found nearby</p>
               ) : (
@@ -275,16 +296,17 @@ export default function App() {
                       >
                         <div className="item-header">
                           <strong>{restaurant.name}</strong>
-                          {restaurant.rating !== null && (
-                            <span className="item-rating">{restaurant.rating} ★</span>
+                          {formatDistance(restaurant.distanceMeters) && (
+                            <span className="item-distance">
+                              {formatDistance(restaurant.distanceMeters)}
+                            </span>
                           )}
                         </div>
-                        <div className="item-meta">
-                          {restaurant.priceLevel && <span>{restaurant.priceLevel}</span>}
-                          {restaurant.cuisineTypes?.length > 0 && (
+                        {restaurant.cuisineTypes?.length > 0 && (
+                          <div className="item-meta">
                             <span>{restaurant.cuisineTypes.join(', ')}</span>
-                          )}
-                        </div>
+                          </div>
+                        )}
                       </button>
                     </li>
                   ))}
